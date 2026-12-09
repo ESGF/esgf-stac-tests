@@ -16,6 +16,8 @@ jobs:
     defaults:
       run:
         shell: bash -l {0}
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,4 +27,55 @@ jobs:
         uses: astral-sh/setup-uv@v4
 
       - name: Run Tests
-        run: uv run pytest
+        run: |
+          set -o pipefail
+          uv run pytest -rfE 2>&1 | tee pytest.log
+
+      - name: Extract pytest summary
+        id: summary
+        if: always()
+        run: |
+          if [ -f pytest.log ]; then
+            echo "summary=$(tail -n 1 pytest.log | sed 's/=//g; s/^ *//; s/ *$//')" >> "$GITHUB_OUTPUT"
+          else
+            echo "summary=pytest did not produce output" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-log
+          path: pytest.log
+          if-no-files-found: ignore
+
+  notify:
+    name: "Notify Slack"
+    needs: build
+    if: always() && github.repository == 'ESGF/esgf-stac-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Download pytest log
+        uses: actions/download-artifact@v4
+        with:
+          name: pytest-log
+        continue-on-error: true
+
+      - name: Post result to Slack
+        uses: slackapi/slack-github-action@v2.0.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: ${{ secrets.SLACK_CHANNEL_ID }}
+            text: "${{ needs.build.result == 'success' && '✅' || '❌' }} ESGF STAC tests ${{ needs.build.result }}: ${{ needs.build.outputs.summary }}"
+            blocks:
+              - type: section
+                text:
+                  type: mrkdwn
+                  text: "${{ needs.build.result == 'success' && ':white_check_mark:' || ':x:' }} *ESGF STAC tests: ${{ needs.build.result }}*\n`${{ needs.build.outputs.summary }}`"
+              - type: context
+                elements:
+                  - type: mrkdwn
+                    text: "Trigger: `${{ github.event_name }}` | Commit: <${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}|`${{ github.sha }}`> | <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
