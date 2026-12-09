@@ -16,6 +16,9 @@ jobs:
     defaults:
       run:
         shell: bash -l {0}
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+      message: ${{ steps.summary.outputs.message }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,4 +28,56 @@ jobs:
         uses: astral-sh/setup-uv@v4
 
       - name: Run Tests
-        run: uv run pytest
+        run: |
+          set -o pipefail
+          uv run pytest -rfE --junitxml=results.xml 2>&1 | tee pytest.log
+
+      - name: Extract pytest summary
+        id: summary
+        if: always()
+        run: python3 .github/scripts/pytest_summary.py results.xml
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-log
+          path: |
+            pytest.log
+            results.xml
+          if-no-files-found: ignore
+
+  notify:
+    name: "Notify Slack"
+    needs: build
+    if: always() && github.repository == 'ESGF/esgf-stac-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Download pytest log
+        uses: actions/download-artifact@v4
+        with:
+          name: pytest-log
+        continue-on-error: true
+
+      - name: Post result to Slack
+        uses: slackapi/slack-github-action@v2.0.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: ${{ secrets.SLACK_CHANNEL_ID }}
+            text: ${{ toJSON(format('{0} ESGF STAC tests {1}: {2}', needs.build.result == 'success' && '✅' || '❌', needs.build.result, fromJSON(needs.build.outputs.summary || '"no summary available"'))) }}
+            blocks:
+              - type: section
+                text:
+                  type: mrkdwn
+                  text: ${{ toJSON(format('{0} *ESGF STAC tests: {1}*', needs.build.result == 'success' && ':white_check_mark:' || ':x:', needs.build.result)) }}
+              - type: section
+                text:
+                  type: mrkdwn
+                  text: ${{ needs.build.outputs.message || '"no summary available"' }}
+              - type: context
+                elements:
+                  - type: mrkdwn
+                    text: "Trigger: `${{ github.event_name }}` | Commit: <${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}|`${{ github.sha }}`> | <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
