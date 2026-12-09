@@ -18,6 +18,7 @@ jobs:
         shell: bash -l {0}
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
+      message: ${{ steps.summary.outputs.message }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,24 +30,21 @@ jobs:
       - name: Run Tests
         run: |
           set -o pipefail
-          uv run pytest -rfE 2>&1 | tee pytest.log
+          uv run pytest -rfE --junitxml=results.xml 2>&1 | tee pytest.log
 
       - name: Extract pytest summary
         id: summary
         if: always()
-        run: |
-          if [ -f pytest.log ]; then
-            echo "summary=$(tail -n 1 pytest.log | sed 's/=//g; s/^ *//; s/ *$//')" >> "$GITHUB_OUTPUT"
-          else
-            echo "summary=pytest did not produce output" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 .github/scripts/pytest_summary.py results.xml
 
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pytest-log
-          path: pytest.log
+          path: |
+            pytest.log
+            results.xml
           if-no-files-found: ignore
 
   notify:
@@ -69,12 +67,16 @@ jobs:
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |
             channel: ${{ secrets.SLACK_CHANNEL_ID }}
-            text: "${{ needs.build.result == 'success' && '✅' || '❌' }} ESGF STAC tests ${{ needs.build.result }}: ${{ needs.build.outputs.summary }}"
+            text: ${{ toJSON(format('{0} ESGF STAC tests {1}: {2}', needs.build.result == 'success' && '✅' || '❌', needs.build.result, fromJSON(needs.build.outputs.summary || '"no summary available"'))) }}
             blocks:
               - type: section
                 text:
                   type: mrkdwn
-                  text: "${{ needs.build.result == 'success' && ':white_check_mark:' || ':x:' }} *ESGF STAC tests: ${{ needs.build.result }}*\n`${{ needs.build.outputs.summary }}`"
+                  text: ${{ toJSON(format('{0} *ESGF STAC tests: {1}*', needs.build.result == 'success' && ':white_check_mark:' || ':x:', needs.build.result)) }}
+              - type: section
+                text:
+                  type: mrkdwn
+                  text: ${{ needs.build.outputs.message || '"no summary available"' }}
               - type: context
                 elements:
                   - type: mrkdwn
